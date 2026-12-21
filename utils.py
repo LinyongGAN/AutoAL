@@ -1,6 +1,6 @@
 from torchvision import transforms
 from handlers import MNIST_Handler, SVHN_Handler, CIFAR10_Handler, openml_Handler, MNIST_Handler_joint, SVHN_Handler_joint, CIFAR10_Handler_joint,Medmnist_Handler,Medmnist_Handler_joint
-from data import get_MNIST, get_FashionMNIST, get_EMNIST, get_SVHN, get_CIFAR10, get_CIFAR10_imb, get_CIFAR100,  \
+from data import get_MNIST, get_FashionMNIST, get_EMNIST, get_SVHN, get_CIFAR10, get_CIFAR10_imb, get_CIFAR100, get_CINIC10,  \
 								get_TinyImageNet, get_openml, get_BreakHis, get_PneumoniaMNIST, get_waterbirds,  \
 								get_DermaMNIST, get_PathMNIST, get_OrganCMNIST, get_ChestMNIST, get_CIFAR10_binary, get_SVHN_binary, get_CIFAR100_binary
 from nets import Net, MNIST_Net, CIFAR10_Net, openml_Net, get_net_vae, MedMNIST_Net
@@ -10,7 +10,7 @@ from query_strategies import RandomSampling, LeastConfidence, MarginSampling, En
 								LeastConfidenceDropout, MarginSamplingDropout, EntropySamplingDropout, \
 								KMeansSampling, KMeansSamplingGPU, KCenterGreedy, KCenterGreedyPCA, BALDDropout,  \
 								AdversarialBIM, AdversarialDeepFool, VarRatio, MeanSTD, BadgeSampling, CEALSampling, \
-								LossPredictionLoss, VAAL, WAAL,ActiveLearningByLearning
+								LossPredictionLoss, VAAL, WAAL,ActiveLearningByLearning, AutoAL, AutoALPrior
 from parameters import *
 from torchvision import transforms
 import sys
@@ -37,7 +37,7 @@ def get_handler(name):
 		return SVHN_Handler
 	elif name == 'SVHN_binary':
 		return SVHN_Handler
-	elif name == 'CIFAR10':
+	elif name == 'CIFAR10' or name == 'CINIC10':
 		return CIFAR10_Handler
 	elif name == 'CIFAR10_imb':
 		return CIFAR10_Handler
@@ -71,7 +71,7 @@ def get_handler_joint(name):
 		return SVHN_Handler_joint
 	elif name =='SVHN_binary':
 		return SVHN_Handler_joint
-	elif name == 'CIFAR10':
+	elif name == 'CIFAR10' or name == 'CINIC10':
 		return CIFAR10_Handler_joint
 	elif name == 'CIFAR10_binary':
 		return CIFAR10_Handler_joint
@@ -113,6 +113,8 @@ def get_dataset(name, args_task):
 		return get_SVHN_binary(get_handler(name), args_task)
 	elif name == 'CIFAR10':
 		return get_CIFAR10(get_handler(name), args_task)
+	elif name == 'CINIC10':
+		return get_CINIC10(get_handler(name), args_task)
 	elif name == 'CIFAR10_imb':
 		return get_CIFAR10_imb(get_handler(name), args_task)
 	elif name == 'CIFAR100':
@@ -149,7 +151,7 @@ def get_net(name, args_task, device):
 		return Net(CIFAR10_Net, args_task, device)
 	elif name == 'SVHN_binary':
 		return Net(CIFAR10_Net, args_task, device)
-	elif name == 'CIFAR10':
+	elif name == 'CIFAR10' or name == 'CINIC10':
 		return Net(CIFAR10_Net, args_task, device)
 	elif name == 'CIFAR10_imb':
 		return Net(CIFAR10_Net, args_task, device)
@@ -182,7 +184,7 @@ def get_net_lpl(name, args_task, device):
 		return Net_LPL(MNIST_Net_LPL, args_task, device, loss_net)
 	elif name == 'SVHN':
 		return Net_LPL(CIFAR10_Net_LPL, args_task, device, loss_net)
-	elif name == 'CIFAR10':
+	elif name == 'CIFAR10' or name == 'CINIC10':
 		return Net_LPL(CIFAR10_Net_LPL, args_task, device, loss_net)
 	elif name == 'CIFAR10_imb':
 		return Net_LPL(CIFAR10_Net_LPL, args_task, device, loss_net)
@@ -212,7 +214,7 @@ def get_net_waal(name, args_task, device):
 		return Net_WAAL(MNIST_Net_WAAL, args_task, device, MNIST_Net_WAAL, CLF_WAAL, Discriminator, handler_joint)
 	elif name == 'SVHN':
 		return Net_WAAL(MNIST_Net_WAAL, args_task, device, MNIST_Net_WAAL, CLF_WAAL, Discriminator, handler_joint)
-	elif name == 'CIFAR10':
+	elif name == 'CIFAR10' or name == 'CINIC10':
 		return Net_WAAL(CIFAR10_Net_WAAL, args_task, device, CIFAR10_Net_WAAL, CLF_WAAL, Discriminator, handler_joint)
 	elif name == 'CIFAR10_imb':
 		return Net_WAAL(CIFAR10_Net_WAAL, args_task, device, CIFAR10_Net_WAAL, CLF_WAAL, Discriminator, handler_joint)
@@ -280,6 +282,10 @@ def get_strategy(STRATEGY_NAME, dataset, net, args_input, args_task):
 		return WAAL(dataset, net, args_input, args_task)
 	elif STRATEGY_NAME == 'ActiveLearningByLearning':
 		return ActiveLearningByLearning(dataset, net, args_input, args_task)
+	elif STRATEGY_NAME == 'AutoAL':
+		return AutoAL(dataset, net, args_input, args_task)
+	elif STRATEGY_NAME == 'AutoAL-prior':
+		return AutoALPrior(dataset, net, args_input, args_task)
 	else:
 		raise NotImplementedError
 

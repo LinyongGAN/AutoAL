@@ -1,55 +1,44 @@
-# [ICML 2025] AutoAL: Automated Active Learning with Differentiable Query Strategy Search
+This repository is forked from haizailache999/AutoAL. The modification are as follows to adapt to my experiment settings:
 
-<h4 align="center">
+1. Four datasets were utilized:
 
-**[AutoAL: Automated Active Learning with Differentiable Query Strategy Search](https://arxiv.org/abs/2410.13853)**
+|dataset|init|acq per round|
+|--|--|--|
+|CIFAR-10|5000|2000|
+|SVHN|500|200|
+|CIFAR-100|5000|2000|
+|CINIC-10|5000|2000|
 
-<p align="center">
-  <a href="https://haizailache999.github.io/yifeng.github.io/">Yifeng Wang</a> <img src="./assets/cmu.png" height="20px">
-  &nbsp;&nbsp;
-  <a href="https://sinezhan.github.io/index.html">Xueying Zhan</a> <img src="./assets/cmu.png" height="20px">
-  &nbsp;&nbsp;
-  <a href="https://siyuhuang.github.io/">Siyu Huang</a> <img src="./assets/clemson.png" height="20px">
-</p>
+Several data augmentation were applied. 
 
-[![arXiv](https://img.shields.io/badge/arXiv-2410.13853-b31b1b.svg?logo=arXiv)](https://arxiv.org/abs/2410.13853)
+2. Active learning settings: 5 rounds
 
+3. Early stopping condition: training set accuracy reaches 0.99
 
+4. Student model training protocol: learning rate; optimizer; batch size; 10% validation set devided from training set
 
+5. 10 experiments repeated, with seeds from 42 to 51
 
-</h4>
-<p align="center">
-  <img width="730" src="./assets/AutoAL_FRAME-1.png">
-</p>
-
-**We propose the first automatic AL query strategy search method that can be trained in a differientiable way**. 
-
-Feel free to contact me, [yifengw3@andrew.cmu.edu](https://haizailache999.github.io/yifeng.github.io/) or open an issue if you have any questions or suggestions.
+6. This repository contains baselines as follows: BADGE, AutoAL, Deep BALD, VAAL
 
 
-## 📢 News
-- **2025-05-20**: AutoAL is accepted to ICML 2025, the code has been released!
+## Data Preparation
+Download image classification datasets (e.g., Cifar-10, Cifar-100, SVHN, or Caltech101) and put them under some address. Then it can be associated into the code script by modifying `DATA_ROOT` variable in file `./data.py`
 
-
-
-## 📋 TODO
-
-
-
-
-## 🔧 Installation
+CIFAR-10, CIFAR-100, SVHN are automatically downloaded before training. CINIC-10 should be downloaded manually by the script below:
 
 ```bash
-git clone https://github.com/haizailache999/AutoAL.git
-cd AutoAL
-conda env create -f environment.yml -n AutoAL
-conda activate AutoAL
+wget https://datashare.is.ed.ac.uk/bitstream/handle/10283/3192/CINIC-10.tar.gz
+mkdir CINIC10
+cd CINIC10
+tar -xzf CINIC-10.tar.gz
 ```
 
-## 🦾 AutoAL training and evaluation
-### Dataset
-Please refer to arguments.py, you need to config your own dataset_name, possible choices are shown in parameters.py.
-For the dataset we used in our paper, please refer to [CIFAR 10 and CIFAR 100](https://www.cs.toronto.edu/~kriz/cifar.html), [SVHN](https://docs.pytorch.org/vision/main/generated/torchvision.datasets.SVHN.html), [TinyImageNet](https://huggingface.co/datasets/zh-plus/tiny-imagenet), and [MedMNIST](https://medmnist.com/).
+## Quick Start
+ Run TOD active learning experiment on different datasets:
+ ```
+ bash ./scripts/train_cifar10_vaal.sh
+ ```
 
 ### Training
 Before start training, please following the checklists to config your training:
@@ -71,10 +60,7 @@ python3 demo_final.py
 ```
 The final result will be recorded in result/ folder.
 
-### Evluataion
-Please refer to the toolbox of [deepAL](https://github.com/SineZHAN/deepALplus) for baselines.
 ## 📚 Citation
-If you find our work helpful, please consider citing:
 ```bibtex
 @article{wang2024autoal,
   title={AutoAL: Automated Active Learning with Differentiable Query Strategy Search},

@@ -4,14 +4,18 @@ import random
 import os
 from torchvision import datasets
 from PIL import Image
-from medmnist import DermaMNIST,PathMNIST,OrganCMNIST,TissueMNIST
+
+DATA_ROOT = '/home/ganlinyong/ARL_test/data'
 
 class Data:
-    def __init__(self, X_train, Y_train, X_test, Y_test, handler, args_task):
+    def __init__(self, X_train, Y_train, X_test, Y_test, handler, args_task, X_val=None, Y_val=None, val_use_train_transform=False):
         self.X_train = X_train
         self.Y_train = Y_train
         self.X_test = X_test
         self.Y_test = Y_test
+        self.X_val = X_val
+        self.Y_val = Y_val
+        self.val_use_train_transform = val_use_train_transform
         self.handler = handler
         self.args_task = args_task
         
@@ -53,6 +57,12 @@ class Data:
 
     def get_test_data(self):
         return self.handler(self.X_test, self.Y_test, self.args_task['transform'])
+
+    def get_val_data(self):
+        if self.X_val is None:
+            return None
+        transform_key = 'transform_train' if self.val_use_train_transform else 'transform'
+        return self.handler(self.X_val, self.Y_val, self.args_task[transform_key])
     
     def get_partial_labeled_data(self):
         labeled_idxs = np.arange(self.n_pool)[self.labeled_idxs]
@@ -158,28 +168,63 @@ def get_EMNIST(handler, args_task):
     return Data(raw_train.data, raw_train.targets, raw_test.data, raw_test.targets, handler, args_task)
 
 def get_SVHN_binary(handler, args_task):
-    data_train = datasets.SVHN('./data/SVHN', split='train', download=True)
-    data_test = datasets.SVHN('./data/SVHN', split='test', download=True)
+    data_train = datasets.SVHN(DATA_ROOT, split='train', download=False)
+    data_test = datasets.SVHN(DATA_ROOT, split='test', download=False)
     
     # Create binary targets
     binary_train_targets = (data_train.labels != 0)  # 0 if class=0, 1 otherwise
     binary_test_targets = (data_test.labels != 0)    # 0 if class=0, 1 otherwise
     return Data(data_train.data, torch.from_numpy(binary_train_targets).long(), data_test.data, torch.from_numpy(binary_test_targets).long(), handler, args_task)
 
+def _split_train_val(X, Y, val_split=0.1, seed=42):
+    # Same holdout as distil_new TrainClassifier.getData: local generator, seed 42, first 10%.
+    n = len(X)
+    generator = torch.Generator()
+    generator.manual_seed(seed)
+    indices = torch.randperm(n, generator=generator)
+    n_val = int(n * val_split)
+    val_idx = indices[:n_val]
+    pool_idx = indices[n_val:]
+    pool_np = pool_idx.numpy()
+    val_np = val_idx.numpy()
+    return X[pool_np], Y[pool_idx], X[val_np], Y[val_idx]
+
 def get_SVHN(handler, args_task):
-    data_train = datasets.SVHN('./data/SVHN', split='train', download=True)
-    data_test = datasets.SVHN('./data/SVHN', split='test', download=True)
-    return Data(data_train.data, torch.from_numpy(data_train.labels), data_test.data, torch.from_numpy(data_test.labels), handler, args_task)
+    data_train = datasets.SVHN(DATA_ROOT, split='train', download=False)
+    data_test = datasets.SVHN(DATA_ROOT, split='test', download=False)
+    X_pool, Y_pool, X_val, Y_val = _split_train_val(data_train.data, torch.from_numpy(data_train.labels))
+    return Data(X_pool, Y_pool, data_test.data, torch.from_numpy(data_test.labels), handler, args_task, X_val, Y_val, val_use_train_transform=True)
 
 
 def get_CIFAR10(handler, args_task):
-    data_train = datasets.CIFAR10('./data/CIFAR10', train=True, download=True)
-    data_test = datasets.CIFAR10('./data/CIFAR10', train=False, download=True)
-    return Data(data_train.data, torch.LongTensor(data_train.targets), data_test.data, torch.LongTensor(data_test.targets), handler, args_task)
+    data_train = datasets.CIFAR10(DATA_ROOT, train=True, download=False)
+    data_test = datasets.CIFAR10(DATA_ROOT, train=False, download=False)
+    X_pool, Y_pool, X_val, Y_val = _split_train_val(data_train.data, torch.LongTensor(data_train.targets))
+    return Data(X_pool, Y_pool, data_test.data, torch.LongTensor(data_test.targets), handler, args_task, X_val, Y_val, val_use_train_transform=True)
+
+def _load_cinic_split(root):
+    folder = datasets.ImageFolder(root)
+    n = len(folder)
+    images = np.empty((n, 32, 32, 3), dtype=np.uint8)
+    labels = np.empty(n, dtype=np.int64)
+    for i, (path, label) in enumerate(folder.samples):
+        with Image.open(path) as img:
+            images[i] = np.asarray(img.convert('RGB'), dtype=np.uint8)
+        labels[i] = label
+    return images, torch.from_numpy(labels).long()
+
+def get_CINIC10(handler, args_task):
+    # Same root as distil_new/configs/config_cinic10_resnet_ahead.json.
+    # valid/ is the validation set and stays out of the active-learning pool.
+    root = os.path.join(DATA_ROOT, 'CINIC-10')
+    X_tr, Y_tr = _load_cinic_split(os.path.join(root, 'train'))
+    X_val, Y_val = _load_cinic_split(os.path.join(root, 'valid'))
+    X_te, Y_te = _load_cinic_split(os.path.join(root, 'test'))
+    return Data(X_tr, Y_tr, X_te, Y_te, handler, args_task, X_val, Y_val, val_use_train_transform=False)
 
 def get_CIFAR10_binary(handler, args_task):
-    data_train = datasets.CIFAR10('./data/CIFAR10', train=True, download=True)
-    data_test = datasets.CIFAR10('./data/CIFAR10', train=False, download=True)
+    data_train = datasets.CIFAR10(DATA_ROOT, train=True, download=False)
+    data_test = datasets.CIFAR10(DATA_ROOT, train=False, download=False)
     
     # Convert to binary classification: class 0 stays 0, all others become 1
     train_targets = torch.LongTensor(data_train.targets)
@@ -190,8 +235,8 @@ def get_CIFAR10_binary(handler, args_task):
     return Data(data_train.data, binary_train_targets, data_test.data, binary_test_targets, handler, args_task)
 
 def get_CIFAR100_binary(handler, args_task):
-    data_train = datasets.CIFAR100('./data/CIFAR100', train=True, download=True)
-    data_test = datasets.CIFAR100('./data/CIFAR100', train=False, download=True)
+    data_train = datasets.CIFAR100(DATA_ROOT, train=True, download=False)
+    data_test = datasets.CIFAR100(DATA_ROOT, train=False, download=False)
     
     # Convert to binary classification: class 0 stays 0, all others become 1
     train_targets = torch.LongTensor(data_train.targets)
@@ -202,8 +247,8 @@ def get_CIFAR100_binary(handler, args_task):
     return Data(data_train.data, train_targets, data_test.data, test_targets, handler, args_task)
 
 def get_CIFAR10_imb(handler, args_task):
-    data_train = datasets.CIFAR10('./data/CIFAR10', train=True, download=True)
-    data_test = datasets.CIFAR10('./data/CIFAR10', train=False, download=True)
+    data_train = datasets.CIFAR10(DATA_ROOT, train=True, download=False)
+    data_test = datasets.CIFAR10(DATA_ROOT, train=False, download=False)
     X_tr = data_train.data
     Y_tr = torch.from_numpy(np.array(data_train.targets)).long()
     X_te = data_test.data
@@ -222,9 +267,10 @@ def get_CIFAR10_imb(handler, args_task):
     return Data(X_tr_imb, Y_tr_imb, X_te, Y_te, handler, args_task)
 
 def get_CIFAR100(handler, args_task):
-    data_train = datasets.CIFAR100('./data/CIFAR100', train=True, download=True)
-    data_test = datasets.CIFAR100('./data/CIFAR100', train=False, download=True)
-    return Data(data_train.data, torch.LongTensor(data_train.targets), data_test.data, torch.LongTensor(data_test.targets), handler, args_task)
+    data_train = datasets.CIFAR100(DATA_ROOT, train=True, download=False)
+    data_test = datasets.CIFAR100(DATA_ROOT, train=False, download=False)
+    X_pool, Y_pool, X_val, Y_val = _split_train_val(data_train.data, torch.LongTensor(data_train.targets))
+    return Data(X_pool, Y_pool, data_test.data, torch.LongTensor(data_test.targets), handler, args_task, X_val, Y_val, val_use_train_transform=True)
 
 def get_TinyImageNet(handler, args_task):
     import cv2

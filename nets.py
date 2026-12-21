@@ -20,6 +20,8 @@ import matplotlib.pyplot as plt
 import json
 import lossnet as lossnet
 import torch.optim.lr_scheduler as lr_scheduler
+from augmentation import augment_CIFAR10_batch
+from distil_resnet import DistilResNet18
 
 class Net:
     def __init__(self, net, params, device):
@@ -29,6 +31,9 @@ class Net:
 		
         
     def train(self, data):
+        if self.params['name'] in ('CIFAR10', 'CIFAR100', 'SVHN', 'CINIC10'):
+            self._train_distil_student(data)
+            return
         n_epoch = self.params['n_epoch']
         self.dim = data.X.shape[1:]
         self.clf = self.net(dim = self.dim, pretrained = self.params['pretrained'], num_classes = self.params['num_class']).to(self.device)
@@ -42,17 +47,115 @@ class Net:
         scheduler = lr_scheduler.MultiStepLR(optimizer, milestones=[120])
         loader = DataLoader(data, shuffle=True, **self.params['loader_tr_args'])
         total_loss=0
+        self.epoch_logs = []
         for epoch in tqdm(range(1, n_epoch+1), ncols=100):
             scheduler.step()
+            epoch_loss = 0.0
+            correct = 0
+            seen = 0
             for batch_idx, (x, y, idxs) in enumerate(loader):
                 x, y = x.to(self.device), y.to(self.device)
+                if self.params['name'] in ('CIFAR10', 'CIFAR100', 'SVHN'):
+                    x = augment_CIFAR10_batch(x)
                 optimizer.zero_grad()
                 out, e1 = self.clf(x)
                 loss = F.cross_entropy(out, y)
                 loss.backward()
                 optimizer.step()
                 total_loss+=loss.item()
+                batch_n = y.size(0)
+                epoch_loss += loss.item() * batch_n
+                correct += int((out.detach().argmax(1) == y).sum().item())
+                seen += batch_n
             total_loss=total_loss/len(loader)
+            epoch_acc = correct / max(seen, 1)
+            epoch_loss = epoch_loss / max(seen, 1)
+            log_string = 'Epoch:{}- training accuracy:{:.4f}- training loss:{:.4f}'.format(epoch, epoch_acc, epoch_loss)
+            self.epoch_logs.append(log_string)
+            print(log_string, flush=True)
+
+    def _new_distil_student(self):
+        return DistilResNet18(num_classes=self.params['num_class']).to(self.device)
+
+    def _distil_optimizer(self, model, n_epoch):
+        opt_args = self.params['optimizer_args']
+        optimizer = optim.SGD(
+            model.parameters(),
+            lr=opt_args['lr'],
+            momentum=opt_args.get('momentum', 0.9),
+            weight_decay=opt_args.get('weight_decay', 5e-4),
+        )
+        scheduler = lr_scheduler.CosineAnnealingLR(optimizer, T_max=n_epoch)
+        return optimizer, scheduler
+
+    def _distil_accuracy(self, loader):
+        self.clf.eval()
+        correct = 0
+        seen = 0
+        non_blocking = torch.cuda.is_available()
+        with torch.no_grad():
+            for batch in loader:
+                x, y = batch[0], batch[1]
+                x = x.to(self.device, non_blocking=non_blocking)
+                y = y.to(self.device, non_blocking=non_blocking)
+                out, _ = self.clf(x)
+                correct += int((out.max(1)[1] == y).sum().item())
+                seen += y.size(0)
+        self.clf.train()
+        return correct / max(seen, 1)
+
+    def _train_distil_student(self, data):
+        """Match distil_new data_train.train for the labeled-pool student."""
+        n_epoch = self.params['n_epoch']
+        max_accuracy = self.params.get('max_accuracy', 0.99)
+        use_batch_augment = self.params['name'] in ('CIFAR10', 'CIFAR100', 'SVHN')
+        self.dim = data.X.shape[1:]
+        self.clf = self._new_distil_student()
+        optimizer, scheduler = self._distil_optimizer(self.clf, n_epoch)
+        loader = DataLoader(data, shuffle=True, **self.params['loader_tr_args'])
+        val_loader = None
+        if getattr(self, 'val_data', None) is not None:
+            val_loader = DataLoader(self.val_data, shuffle=False, **self.params['loader_tr_args'])
+        self.epoch_logs = []
+        epoch = 1
+        acc_current = 0.0
+        non_blocking = torch.cuda.is_available()
+        print('Training..', flush=True)
+        while (acc_current < max_accuracy) and (epoch < n_epoch):
+            self.clf.train()
+            correct = 0
+            seen = 0
+            loss_sum = 0.0
+            for batch_idx, (x, y, idxs) in enumerate(loader):
+                x = x.to(self.device, non_blocking=non_blocking)
+                y = y.to(self.device, non_blocking=non_blocking)
+                if use_batch_augment:
+                    x = augment_CIFAR10_batch(x)
+                optimizer.zero_grad()
+                out, _ = self.clf(x)
+                loss = F.cross_entropy(out, y.long())
+                with torch.no_grad():
+                    correct += int((out.max(1)[1] == y).sum().item())
+                loss.backward()
+                optimizer.step()
+                seen += y.size(0)
+                loss_sum += loss.item() * y.size(0)
+            acc_current = correct / max(seen, 1)
+            mean_loss = loss_sum / max(seen, 1)
+            val_acc = None
+            if val_loader is not None:
+                val_acc = self._distil_accuracy(val_loader)
+            scheduler.step()
+            epoch += 1
+            log_string = 'Epoch:{}- training accuracy:{:.4f}- training loss:{:.4f}'.format(epoch - 1, acc_current, mean_loss)
+            if val_acc is not None:
+                log_string += '- validation accuracy:{:.4f}'.format(val_acc)
+            self.epoch_logs.append(log_string)
+            print(log_string, flush=True)
+            if (epoch % 50 == 0) and (acc_current < 0.2):
+                self.clf = self._new_distil_student()
+                optimizer, scheduler = self._distil_optimizer(self.clf, n_epoch)
+        print('Epoch:', str(epoch), 'Training accuracy:', round(acc_current, 3), flush=True)
 
     def train_1(self, loader,step):
         optimizer = optim.Adam([{'params':[ param for name, param in self.clf_1.named_parameters() if '_1' not in name]}], **self.params['optimizer_args1'])
@@ -68,12 +171,16 @@ class Net:
 
     def train_2_1(self, dataset,net,args_input,args_task,NUM_QUERY,labeled_idxs,loader):
         self.clf_1 = self.net(dim = self.dim, pretrained = True, num_classes = self.params['num_class'],forward_param=1,dataset=dataset,net=net,args_input=args_input,args_task=args_task,NUM_QUERY=NUM_QUERY,labeled_idxs=labeled_idxs,loader=loader).to(self.device)
-        self.loss_module = lossnet.LossNet().to(self.device)
+        if getattr(self, 'use_lossnet', True):
+            self.loss_module = lossnet.LossNet().to(self.device)
+        else:
+            self.loss_module = None
 
     def train_2(self, dataset,net,args_input,args_task,NUM_QUERY,labeled_idxs,loader):
         self.clf_1.train()
-        self.loss_module.train()
-        architect = Architect(self.clf_1,self.loss_module,args_input.ratio)
+        if self.loss_module is not None:
+            self.loss_module.train()
+        architect = Architect(self.clf_1,self.loss_module,args_input.ratio,use_lossnet=self.loss_module is not None)
         init_loss=0
         loss_list=[]
         loss_max_list=[]
@@ -110,7 +217,8 @@ class Net:
 
     def predict2(self, loader,unlabeled_idxs,init_seed,request_num):
         self.clf_1.eval()
-        self.loss_module.eval()
+        if self.loss_module is not None:
+            self.loss_module.eval()
         with torch.no_grad():
             score,test_next_valid,test_next_label,new_score,output,output_feature,mid_score=self.clf_1(loader)
         new_score=np.abs(new_score)
@@ -122,7 +230,8 @@ class Net:
 
     def predict1(self, dataloader):
         self.clf_1.eval()
-        self.loss_module.eval()
+        if self.loss_module is not None:
+            self.loss_module.eval()
         loader = dataloader
         with torch.no_grad():
             score,test_next_valid,test_next_label,new_score,output,output_feature,mid_score=self.clf_1(loader)
@@ -208,6 +317,11 @@ class Net:
                 embeddings[idxs] = e1.cpu()
         return embeddings
 
+    def _search_embedding(self, features):
+        if torch.is_tensor(features):
+            return features
+        return F.adaptive_avg_pool2d(features[-1], 1).flatten(1)
+
     def get_embeddings1(self, loader):
         self.clf.eval()
         #print(len(loader.dataset))
@@ -217,7 +331,7 @@ class Net:
             for x, y, idxs in loader:
                 x, y = x.to(self.device), y.to(self.device)
                 out, e1 = self.clf(x)
-                embeddings[idxs] = e1.cpu()
+                embeddings[idxs] = self._search_embedding(e1).cpu()
         return embeddings
     
     def get_grad_embeddings(self, data):
@@ -492,6 +606,8 @@ def get_net_vae(name):
 	elif name == 'SVHN':
 		return VAE_CIFAR10, Discriminator
 	elif name == 'CIFAR10':
+		return VAE_CIFAR10, Discriminator
+	elif name == 'CINIC10':
 		return VAE_CIFAR10, Discriminator
 	elif name == 'CIFAR10_imb':
 		return VAE_CIFAR10, Discriminator

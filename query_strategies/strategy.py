@@ -84,3 +84,11 @@ class Strategy:
         embeddings = self.net.get_grad_embeddings(data)
         return embeddings
 
+
+class AutoAL(Strategy):
+    """Differentiable search is the train_1/train_2/predict2 loop. query() is unused."""
+
+
+class AutoALPrior(Strategy):
+    """Same search loop as AutoAL. Student is DistilResNet18 and the search does not use LossNet."""
+

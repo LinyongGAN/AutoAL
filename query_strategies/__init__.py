@@ -22,3 +22,4 @@ from .vaal import VAAL
 from .waal import WAAL
 
 from .ALBL import ActiveLearningByLearning
+from .strategy import AutoAL, AutoALPrior

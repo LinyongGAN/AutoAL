@@ -12,34 +12,40 @@ import math
 import torch.nn.init as init
 	
 class Architect(object):
-    def __init__(self, model,loss_module,ratio):
+    def __init__(self, model,loss_module,ratio,use_lossnet=True):
         self.model = model
         self.loss_module=loss_module
         self.ratio=ratio
+        self.use_lossnet = bool(use_lossnet) and loss_module is not None
         self.optimizer1 = torch.optim.SGD([{'params':[ param for name, param in model.named_parameters() if '_1' in name]}],
             lr=0.05, momentum=0.9, weight_decay=5e-4)
         self.optimizer2 = torch.optim.Adam([{'params':[ param for name, param in model.named_parameters() if '_1' not in name]}],
             lr=0.05, betas=(0.9, 0.999), weight_decay=5e-4)
-        self.loss_module_optimizer=optim.SGD(self.loss_module.parameters(), lr=0.1,momentum=0.9, weight_decay=5e-4)
-        self.scheduler_loss_module=torch.optim.lr_scheduler.MultiStepLR(optimizer = self.loss_module_optimizer, milestones=[120])
+        if self.use_lossnet:
+            self.loss_module_optimizer=optim.SGD(self.loss_module.parameters(), lr=0.1,momentum=0.9, weight_decay=5e-4)
+            self.scheduler_loss_module=torch.optim.lr_scheduler.MultiStepLR(optimizer = self.loss_module_optimizer, milestones=[120])
     
     def step(self, input_valid, target_valid,device,score,length,optim,init_loss,output_feature):
         self.optimizer1.zero_grad()
         self.optimizer2.zero_grad()
-        self.loss_module_optimizer.zero_grad()
+        if self.use_lossnet:
+            self.loss_module_optimizer.zero_grad()
         if optim%3==1:
             if optim>=50:
                 for param_group in self.optimizer1.param_groups:
                     param_group['lr'] = param_group['lr']*(1-0.0005*optim)
             loss,loss1,loss2,loss_max,loss1_test,overlap,n=self._backward_step(input_valid.to(device), target_valid.to(device),score,device,length,init_loss,output_feature)
             self.optimizer1.step()
-        elif optim%3==2:
+        elif optim%3==2 and self.use_lossnet:
             if optim>=50:
                 for param_group in self.loss_module_optimizer.param_groups:
                     param_group['lr'] = param_group['lr']*(1-0.0005*optim)
             loss,loss1,loss2,loss_max,loss1_test,overlap,n=self._backward_step_module(input_valid.to(device), target_valid.to(device),score,device,length,init_loss,output_feature)
             self.loss_module_optimizer.step()
             self.scheduler_loss_module.step()
+        elif optim%3==2:
+            zero = torch.zeros(1, device=device)
+            return zero, zero, zero, zero, zero, -1, 0
         else:
             loss,loss1,loss2,loss_max,loss1_test,overlap,n=self._backward_step1(input_valid.to(device), target_valid.to(device),score,device,length)
             self.optimizer2.step()
@@ -64,14 +70,15 @@ class Architect(object):
         return loss
 
     def _backward_step(self, input_valid, target_valid,score,device,length,init_loss,output_feature):
-        pred_loss = self.loss_module(output_feature)
-        pred_loss = pred_loss.view(pred_loss.size(0))
         loss = F.cross_entropy(input_valid, target_valid,reduction='none')
         loss=loss.detach()
         loss_test=F.cross_entropy(input_valid, target_valid,reduction='mean')
         loss_test=loss_test.detach()  #add
         init_loss=init_loss.detach()  #add
-        m_module_loss = torch.clamp(self.LossPredLoss(pred_loss, loss, margin=1),min=0,max=10)
+        if self.use_lossnet:
+            pred_loss = self.loss_module(output_feature)
+            pred_loss = pred_loss.view(pred_loss.size(0))
+            m_module_loss = torch.clamp(self.LossPredLoss(pred_loss, loss, margin=1),min=0,max=10)
         n=torch.sum(score > 0.5).item()
         if n>int(length*self.ratio):
             add_loss=(1/(1+math.exp(0.5*(int(length*self.ratio)-n)))-0.5)*2

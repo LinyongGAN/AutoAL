@@ -35,20 +35,15 @@ class VAAL(Strategy):
 	def train_vaal(self, total_epoch=30,num_vae_steps=2, beta=1, adv_param=1):
 		
 		n_epoch = total_epoch
-		num_vae_steps=num_vae_steps
-		beta=beta
-		adv_param=adv_param
-		dim = self.dataset.X_train.shape[1:]
+		num_vae_steps = getattr(self.args_input, 'num_vae_steps', num_vae_steps)
+		beta = getattr(self.args_input, 'beta', beta)
+		adv_param = getattr(self.args_input, 'adversary_param', adv_param)
 		self.vae = self.net_vae().cuda()
 		self.dis = self.net_dis().cuda()
-		if self.args_task['optimizer'] == 'Adam':
-			opt_vae = optim.Adam(self.vae.parameters(), **self.args_task['optimizer_args'])
-			opt_dis = optim.Adam(self.dis.parameters(), **self.args_task['optimizer_args'])
-		elif self.args_task['optimizer'] == 'SGD':
-			opt_vae = optim.SGD(self.vae.parameters(), **self.args_task['optimizer_args'])
-			opt_dis = optim.SGD(self.dis.parameters(), **self.args_task['optimizer_args'])
-		else:
-			raise NotImplementedError
+		# Student SGD (lr 0.01) makes the VAE explode; original VAAL uses Adam 5e-4.
+		opt_vae = optim.Adam(self.vae.parameters(), lr=5e-4)
+		opt_dis = optim.Adam(self.dis.parameters(), lr=5e-4)
+		bce_loss = nn.BCELoss()
 
 		#labeled and unlabeled data
 		X_labeled, Y_labeled = self.dataset.get_partial_labeled_data()
@@ -74,12 +69,11 @@ class VAAL(Strategy):
 					unsup_loss = vae_loss(label_x, recon, mu, logvar, beta)
 					unlabel_recon, unlabel_z, unlabel_mu, unlabel_logvar = self.vae(unlabel_x)
 					transductive_loss = vae_loss(unlabel_x, unlabel_recon, unlabel_mu, unlabel_logvar, beta)
-					label_preds = self.dis(mu)
-					unlabel_preds = self.dis(unlabel_mu)
+					label_preds = self.dis(mu).clamp(1e-7, 1 - 1e-7)
+					unlabel_preds = self.dis(unlabel_mu).clamp(1e-7, 1 - 1e-7)
 
-					label_preds_real = torch.ones(label_x.size(0)).cuda()
-					unlabel_preds_real = torch.ones(unlabel_x.size(0)).cuda()
-					bce_loss = nn.BCELoss()
+					label_preds_real = torch.ones_like(label_preds)
+					unlabel_preds_real = torch.ones_like(unlabel_preds)
 					dsc_loss = bce_loss(label_preds, label_preds_real) + bce_loss(unlabel_preds, unlabel_preds_real)
 
 					total_vae_loss = unsup_loss + transductive_loss + adv_param * dsc_loss
@@ -93,14 +87,12 @@ class VAAL(Strategy):
 						_, _, mu, _ = self.vae(label_x)
 						_, _, unlabel_mu, _ = self.vae(unlabel_x)
 				
-					label_preds = self.dis(mu)
-					unlabel_preds = self.dis(unlabel_mu)
+					label_preds = self.dis(mu).clamp(1e-7, 1 - 1e-7)
+					unlabel_preds = self.dis(unlabel_mu).clamp(1e-7, 1 - 1e-7)
 					
-					label_preds_real = torch.ones(label_x.size(0)).cuda()
-					unlabel_preds_real = torch.ones(unlabel_x.size(0)).cuda()
-					
-					bce_loss = nn.BCELoss()
-					dsc_loss = bce_loss(label_preds, label_preds_real) + bce_loss(unlabel_preds, unlabel_preds_real)
+					label_preds_real = torch.ones_like(label_preds)
+					unlabel_preds_fake = torch.zeros_like(unlabel_preds)
+					dsc_loss = bce_loss(label_preds, label_preds_real) + bce_loss(unlabel_preds, unlabel_preds_fake)
 
 					
 					opt_dis.zero_grad()
@@ -128,7 +120,7 @@ def vae_loss(x, recon, mu, logvar, beta):
 	mse_loss = nn.MSELoss()
 
 	MSE = mse_loss(recon, x)
-	
-	KLD = -0.5 * torch.sum(1 + logvar - mu.pow(2) - logvar.exp())
+	logvar = logvar.clamp(-30, 20)
+	KLD = -0.5 * torch.mean(1 + logvar - mu.pow(2) - logvar.exp())
 	KLD = KLD * beta
 	return MSE + KLD

@@ -8,6 +8,7 @@ import torchvision.models as models
 from torch.autograd import Variable
 from copy import deepcopy
 from tqdm import tqdm
+from augmentation import augment_CIFAR10_batch
 
 # LossPredictionLoss
 def LossPredLoss(input, target, margin=1.0, reduction='mean'):
@@ -38,8 +39,10 @@ class Net_LPL:
         self.net_lpl = net_lpl
         
     def train(self, data, weight = 1.0, margin = 1.0 , lpl_epoch = 20):
-        n_epoch = self.params['n_epoch']
-        n_epoch = lpl_epoch + self.params['n_epoch']
+        base_epochs = self.params['n_epoch']
+        distil_schedule = self.params['name'] in ('CIFAR10', 'CIFAR100', 'SVHN', 'CINIC10')
+        # distil_new stops on `epoch < n_epoch`. Other datasets keep the original extra lpl epochs.
+        n_epoch = base_epochs if distil_schedule else lpl_epoch + base_epochs
         epoch_loss = lpl_epoch
 
         dim = data.X.shape[1:]
@@ -53,13 +56,34 @@ class Net_LPL:
         else:
             raise NotImplementedError
         optimizer_lpl = optim.Adam(self.clf_lpl.parameters(), lr = 0.01)
+        scheduler = None
+        if distil_schedule and self.params['optimizer'] == 'SGD':
+            scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=base_epochs)
 
         loader = DataLoader(data, shuffle=True, **self.params['loader_tr_args'])
+        val_loader = None
+        if distil_schedule and getattr(self, 'val_data', None) is not None:
+            val_loader = DataLoader(self.val_data, shuffle=False, **self.params['loader_tr_args'])
         self.clf.train()
         self.clf_lpl.train()
-        for epoch in tqdm(range(1, n_epoch+1), ncols=100):
+        self.epoch_logs = []
+        max_accuracy = self.params.get('max_accuracy', 0.99)
+        epoch = 1
+        acc_current = 0.0
+        while True:
+            if distil_schedule:
+                if not ((acc_current < max_accuracy) and (epoch < n_epoch)):
+                    break
+            else:
+                if epoch > n_epoch:
+                    break
+            running_loss = 0.0
+            correct = 0
+            seen = 0
             for batch_idx, (x, y, idxs) in enumerate(loader):
                 x, y = x.to(self.device), y.to(self.device)
+                if self.params['name'] in ('CIFAR10', 'CIFAR100', 'SVHN'):
+                    x = augment_CIFAR10_batch(x)
                 optimizer.zero_grad()
                 optimizer_lpl.zero_grad()
                 out, feature = self.clf(x)
@@ -80,6 +104,43 @@ class Net_LPL:
                 loss.backward()
                 optimizer.step()
                 optimizer_lpl.step()
+                batch_n = y.size(0)
+                running_loss += loss.item() * batch_n
+                correct += int((out.detach().argmax(1) == y).sum().item())
+                seen += batch_n
+            epoch_acc = correct / max(seen, 1)
+            mean_loss = running_loss / max(seen, 1)
+            acc_current = epoch_acc
+            val_acc = None
+            if val_loader is not None:
+                val_acc = self._accuracy(val_loader)
+                self.clf.train()
+                self.clf_lpl.train()
+            if scheduler is not None:
+                scheduler.step()
+            if distil_schedule:
+                epoch += 1
+                logged_epoch = epoch - 1
+            else:
+                logged_epoch = epoch
+                epoch += 1
+            log_string = 'Epoch:{}- training accuracy:{:.4f}- training loss:{:.4f}'.format(logged_epoch, epoch_acc, mean_loss)
+            if val_acc is not None:
+                log_string += '- validation accuracy:{:.4f}'.format(val_acc)
+            self.epoch_logs.append(log_string)
+            print(log_string, flush=True)
+
+    def _accuracy(self, loader):
+        self.clf.eval()
+        correct = 0
+        seen = 0
+        with torch.no_grad():
+            for batch in loader:
+                x, y = batch[0].to(self.device), batch[1].to(self.device)
+                out, _ = self.clf(x)
+                correct += int((out.max(1)[1] == y).sum().item())
+                seen += y.size(0)
+        return correct / max(seen, 1)
 
     def predict(self, data):
         self.clf.eval()
@@ -350,8 +411,7 @@ class waterbirds_Net_LPL(nn.Module):
 def get_lossnet(name):
 	if name == 'PneumoniaMNIST':
 		return LossNet(feature_sizes=[224, 112, 56, 28], num_channels=[64, 128, 256, 512], interm_dim=128)
-	elif 'SVHN' in name:
-		#print("get get get",name)
+	elif 'SVHN' in name or name == 'CINIC10' or 'CIFAR' in name:
 		return LossNet(feature_sizes=[16,8, 4,2], num_channels=[64, 128, 256, 512], interm_dim=128)
 	elif 'OrganCMNIST' or 'PathMNIST' or 'ChestMNIST' in name:
 		return LossNet(feature_sizes=[28, 14, 7, 4], num_channels=[64, 128, 256, 512], interm_dim=128) 

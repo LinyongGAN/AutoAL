@@ -46,7 +46,11 @@ class Net_WAAL:
 		gamma_ratio = 1
 		loader_tr = DataLoader(self.handler_joint(X_labeled, Y_labeled,X_unlabeled, Y_unlabeled,
 											transform = self.params['transform_train']), shuffle= True, **self.params['loader_tr_args'])
+		self.epoch_logs = []
 		for epoch in tqdm(range(1, n_epoch+1), ncols=100):
+			epoch_loss = 0.0
+			correct = 0
+			seen = 0
 			# setting the training mode in the beginning of EACH epoch
 			# (since we need to compute the training accuracy during the epoch, optional)
 			self.fea.train()
@@ -92,6 +96,10 @@ class Net_WAAL:
 				loss.backward()
 				opt_fea.step()
 				opt_clf.step()
+				batch_n = label_y.size(0)
+				epoch_loss += pred_loss.item() * batch_n
+				correct += int((lb_out.detach().argmax(1) == label_y).sum().item())
+				seen += batch_n
 
 
 				# Then the second step, training discriminator
@@ -120,6 +128,12 @@ class Net_WAAL:
 					opt_dis.zero_grad()
 					dis_loss.backward()
 					opt_dis.step()
+
+			epoch_acc = correct / max(seen, 1)
+			epoch_loss = epoch_loss / max(seen, 1)
+			log_string = 'Epoch:{}- training accuracy:{:.4f}- training loss:{:.4f}'.format(epoch, epoch_acc, epoch_loss)
+			self.epoch_logs.append(log_string)
+			print(log_string, flush=True)
 
 
 	def predict(self, data):

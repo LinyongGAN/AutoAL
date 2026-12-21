@@ -1,0 +1,7 @@
+.env
+/modelpara
+/logs
+*.pyc
+/data
+/basicmodel
+/results
