@@ -28,9 +28,9 @@ Download image classification datasets (e.g., Cifar-10, Cifar-100, SVHN, or Calt
 CIFAR-10, CIFAR-100, SVHN are automatically downloaded before training. CINIC-10 should be downloaded manually by the script below:
 
 ```bash
-wget https://datashare.is.ed.ac.uk/bitstream/handle/10283/3192/CINIC-10.tar.gz
 mkdir CINIC10
 cd CINIC10
+wget https://datashare.is.ed.ac.uk/bitstream/handle/10283/3192/CINIC-10.tar.gz
 tar -xzf CINIC-10.tar.gz
 ```
 
